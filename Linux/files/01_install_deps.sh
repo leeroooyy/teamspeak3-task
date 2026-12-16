@@ -17,9 +17,12 @@ case "$PM" in
   apt)
     export DEBIAN_FRONTEND=noninteractive
     APT="apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
-    for i in 1 2 3 4 5; do $APT update && break; echo "apt update failed, retry $i/5"; sleep 30; done
-    $APT full-upgrade
-    $APT install ca-certificates "${PKGS[@]}"
+    for i in 1 2 3 4 5; do
+      if $APT update && $APT full-upgrade && $APT install ca-certificates "${PKGS[@]}"; then break; fi
+      if [ "$i" -eq 5 ]; then echo "apt failed 5 times"; exit 1; fi
+      echo "apt failed (mirror sync?), retry $i/5 in 60s"
+      sleep 60
+    done
     ;;
   dnf|yum)
     $PM -y upgrade
