@@ -76,7 +76,7 @@ build {
       "rm -f /tmp/05_teamspeak_firstboot.sh"
     ]
   }
- і seed
+
   provisioner "shell" {
     inline = [
       "sudo rm -rf /tmp/teamspeak-build /root/TeamSpeak_creds",
