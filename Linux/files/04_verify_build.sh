@@ -15,10 +15,10 @@ runuser -u teamspeak -- env LD_LIBRARY_PATH="$TEST_DIR" "$TEST_DIR/ts3server" li
 
 READY=no
 for i in $(seq 1 60); do
-  if grep -rqs 'token=' "$WORK/verify.out" "$TEST_DIR/logs"; then READY=yes; break; fi
-  pgrep -u teamspeak -x ts3server >/dev/null || { echo "Server process exited"; break; }
-  echo "Waiting for TeamSpeak... ($i/60)"
   sleep 2
+  if grep -rqs 'token=' "$WORK/verify.out" "$TEST_DIR/logs"; then READY=yes; break; fi
+  kill -0 "$TS_PID" 2>/dev/null || { echo "Server process exited"; break; }
+  echo "Waiting for TeamSpeak... ($i/60)"
 done
 if [ "$READY" != yes ]; then
   tail -n 40 "$WORK/verify.out"
