@@ -12,6 +12,7 @@ chown -R teamspeak:teamspeak "$TEST_DIR"
 
 cd "$TEST_DIR"
 runuser -u teamspeak -- env LD_LIBRARY_PATH="$TEST_DIR" "$TEST_DIR/ts3server" license_accepted=1 >"$WORK/verify.out" 2>&1 &
+TS_PID=$!
 
 READY=no
 for i in $(seq 1 60); do
