@@ -16,48 +16,52 @@ try {
     New-Item -Path $credsDir -ItemType Directory -Force | Out-Null
     icacls $credsDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 
+    $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.ToCharArray()
+    $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $len   = Get-Random -Minimum 12 -Maximum 18
+    $bytes = New-Object byte[] $len
+    $rng.GetBytes($bytes)
+    $queryPass = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+
     Remove-Item -Path "$tsDir\ts3server.sqlitedb*", "$tsDir\logs", "$tsDir\files" -Recurse -Force -ErrorAction SilentlyContinue
 
     $proc = Start-Process -FilePath "$tsDir\ts3server.exe" -WorkingDirectory $tsDir -PassThru -NoNewWindow `
-                -ArgumentList 'license_accepted=1' `
-                -RedirectStandardOutput $firstLog -RedirectStandardError "$credsDir\first_start.err"
+                -ArgumentList 'license_accepted=1', "serveradmin_password=$queryPass" `
+                -RedirectStandardOutput "$credsDir\first_start.out" -RedirectStandardError "$credsDir\first_start.err"
 
-    $ready = $false
+    $token = $null
     for ($i = 1; $i -le 60; $i++) {
         Start-Sleep -Seconds 2
-        $files = @($firstLog) + @(Get-ChildItem -Path "$tsDir\logs\*.log" -ErrorAction SilentlyContinue | ForEach-Object FullName)
-        if (Select-String -Path $files -Pattern 'token=' -Quiet -ErrorAction SilentlyContinue) { $ready = $true; break }
+        if (Test-Path "$tsDir\logs") {
+            $m = Select-String -Path "$tsDir\logs\*.log" -Pattern 'token=([A-Za-z0-9+/=]+)' | Select-Object -Last 1
+            if ($m) { $token = $m.Matches[0].Groups[1].Value; break }
+        }
         if ($proc.HasExited) { throw 'TeamSpeak server exited during first start' }
     }
-    if (-not $ready) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; throw 'TeamSpeak privilege key not found' }
+    if (-not $token) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; throw 'TeamSpeak privilege key not found in log' }
     Start-Sleep -Seconds 3
 
-    $text       = (@(Get-Content -Path $firstLog) + @(Get-Content -Path "$tsDir\logs\*.log")) -join "`n"
-    $queryLogin = ([regex]::Matches($text, 'loginname= *"([^"]+)"')   | Select-Object -Last 1).Groups[1].Value
-    $queryPass  = ([regex]::Matches($text, 'password= *"([^"]+)"')    | Select-Object -Last 1).Groups[1].Value
-    $apiKey     = ([regex]::Matches($text, 'apikey= *"([^"]+)"')      | Select-Object -Last 1).Groups[1].Value
-    $token      = ([regex]::Matches($text, 'token=([A-Za-z0-9+/=]+)') | Select-Object -Last 1).Groups[1].Value
-    if (-not $queryLogin) { $queryLogin = 'serveradmin' }
-    if (-not $queryPass -or -not $token) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        throw "Cannot parse TeamSpeak credentials from $firstLog"
-    }
-
+    $apiKey = ''
     try {
         $client = New-Object System.Net.Sockets.TcpClient('127.0.0.1', 10011)
-        $writer = New-Object System.IO.StreamWriter($client.GetStream())
+        $client.ReceiveTimeout = 10000
+        $stream = $client.GetStream()
+        $writer = New-Object System.IO.StreamWriter($stream)
         $writer.NewLine = "`n"
-        $qPass  = $queryPass.Replace('\', '\\').Replace('/', '\/').Replace(' ', '\s').Replace('|', '\p')
-        $writer.WriteLine("login $queryLogin $qPass")
+        $writer.WriteLine("login serveradmin $queryPass")
+        $writer.WriteLine('apikeyadd scope=manage lifetime=0')
         $writer.WriteLine('serverprocessstop')
         $writer.Flush()
-        Start-Sleep -Seconds 2
+        $reader = New-Object System.IO.StreamReader($stream)
+        try { $answer = $reader.ReadToEnd() } catch { $answer = '' }
         $client.Close()
+        $k = [regex]::Match($answer, 'apikey=(\S+)')
+        if ($k.Success) { $apiKey = $k.Groups[1].Value.Replace('\/', '/').Replace('\\', '\') }
     }
-    catch { Write-Output "ServerQuery stop failed: $($_.Exception.Message)" }
+    catch { Write-Output "ServerQuery failed: $($_.Exception.Message)" }
     if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 
-    Get-Content -Path "$tsDir\logs\*.log" -ErrorAction SilentlyContinue | Add-Content -Path $firstLog
+    Get-Content -Path "$tsDir\logs\*.log" -ErrorAction SilentlyContinue | Set-Content -Path $firstLog -Encoding UTF8
 
     $action    = New-ScheduledTaskAction -Execute "$tsDir\ts3server.exe" -Argument 'license_accepted=1' -WorkingDirectory $tsDir
     $trigger   = New-ScheduledTaskTrigger -AtStartup
@@ -76,12 +80,12 @@ try {
     catch { Write-Output "No public IP: $($_.Exception.Message)" }
 
     @(
-        '# TeamSpeak 3 - креди цієї ВМ (згенеровані сервером при першому запуску)'
+        '# TeamSpeak 3 - креди цієї ВМ (згенеровані при першому запуску)'
         "SERVER_ADDRESS=${publicIp}:9987"
         'VOICE_PORT=9987/udp'
         'FILETRANSFER_PORT=30033/tcp'
         'QUERY_PORT=10011/tcp'
-        "SERVERADMIN_LOGIN=$queryLogin"
+        'SERVERADMIN_LOGIN=serveradmin'
         "SERVERADMIN_PASSWORD=$queryPass"
         "API_KEY=$apiKey"
         "PRIVILEGE_KEY=$token"
