@@ -44,28 +44,44 @@ try {
     $apiKey = ''
     try {
         $client = New-Object System.Net.Sockets.TcpClient('127.0.0.1', 10011)
-        $client.ReceiveTimeout = 10000
         $stream = $client.GetStream()
         $writer = New-Object System.IO.StreamWriter($stream)
         $writer.NewLine = "`n"
+        $buf    = New-Object byte[] 4096
+        $answer = ''
+
         $writer.WriteLine("login serveradmin $queryPass")
         $writer.WriteLine('apikeyadd scope=manage lifetime=0')
-        $writer.WriteLine('serverprocessstop')
         $writer.Flush()
-        $reader = New-Object System.IO.StreamReader($stream)
-        try { $answer = $reader.ReadToEnd() } catch { $answer = '' }
-        $client.Close()
+
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and ([regex]::Matches($answer, 'error id=')).Count -lt 2) {
+            if ($stream.DataAvailable) {
+                $n = $stream.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                $answer += [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+            }
+            else { Start-Sleep -Milliseconds 200 }
+        }
+        ($answer -split "`n") | Where-Object { $_ -match '^error' } | ForEach-Object { Write-Output "ServerQuery: $($_.Trim())" }
+
         $k = [regex]::Match($answer, 'apikey=(\S+)')
         if ($k.Success) { $apiKey = $k.Groups[1].Value.Replace('\/', '/').Replace('\\', '\') }
+
+        $writer.WriteLine('serverprocessstop')
+        $writer.Flush()
+        Start-Sleep -Seconds 2
+        $client.Close()
     }
     catch { Write-Output "ServerQuery failed: $($_.Exception.Message)" }
-    if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    if ($proc.WaitForExit(30000)) { Write-Output 'First start stopped cleanly' }
+    else { Write-Output 'First start did not stop, killing'; Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 
     Get-Content -Path "$tsDir\logs\*.log" -ErrorAction SilentlyContinue | Set-Content -Path $firstLog -Encoding UTF8
 
     $action    = New-ScheduledTaskAction -Execute "$tsDir\ts3server.exe" -Argument 'license_accepted=1' -WorkingDirectory $tsDir
     $trigger   = New-ScheduledTaskTrigger -AtStartup
-    $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\NETWORK SERVICE' -LogonType ServiceAccount
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 `
                      -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName 'TeamSpeak3Server' -Action $action -Trigger $trigger `
@@ -80,7 +96,7 @@ try {
     catch { Write-Output "No public IP: $($_.Exception.Message)" }
 
     @(
-       '# TeamSpeak 3 - credentials of this VM (generated on first start)'
+        '# TeamSpeak 3 - credentials of this VM (generated on first start)'
         "SERVER_ADDRESS=${publicIp}:9987"
         'VOICE_PORT=9987/udp'
         'FILETRANSFER_PORT=30033/tcp'
