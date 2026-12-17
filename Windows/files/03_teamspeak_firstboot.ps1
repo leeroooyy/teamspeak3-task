@@ -80,7 +80,7 @@ try {
     catch { Write-Output "No public IP: $($_.Exception.Message)" }
 
     @(
-        '# TeamSpeak 3 - креди цієї ВМ (згенеровані при першому запуску)'
+       '# TeamSpeak 3 - credentials of this VM (generated on first start)'
         "SERVER_ADDRESS=${publicIp}:9987"
         'VOICE_PORT=9987/udp'
         'FILETRANSFER_PORT=30033/tcp'
